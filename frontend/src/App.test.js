@@ -1,7 +1,5 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import App from "./App";
-jest.mock("@auth0/auth0-react", () => ({ useAuth0: jest.fn() }));
-import { useAuth0 } from "@auth0/auth0-react";
 import api from "./services/api";
 
 /* Chart libraries are not render-testable in jsdom (and apexcharts uses
@@ -9,7 +7,8 @@ import api from "./services/api";
 jest.mock("react-apexcharts", () => () => null);
 jest.mock("react-chartjs-2", () => ({ Line: () => null }));
 
-/* Keep tests offline and deterministic: never-resolving API promises. */
+/* Keep tests offline and deterministic: never-resolving API promises.
+   The app is public — no authentication mock is needed or used. */
 jest.mock("./services/api", () => {
   const pending = () => new Promise(() => {});
   const api = {
@@ -24,41 +23,44 @@ jest.mock("./services/api", () => {
     marketNews: pending,
     watchlists: jest.fn(pending),
     compare: pending,
+    aiChat: jest.fn(),
     health: pending,
     search: () => Promise.resolve({ results: [] }),
-    setAccessTokenProvider: jest.fn(),
   };
   return {
     __esModule: true,
     default: api,
     api,
-    setAccessTokenProvider: jest.fn(),
     API_BASE: "http://testserver",
     ApiError: class ApiError extends Error {},
   };
 });
 
-const authenticatedState = () => ({
-  error: null,
-  getAccessTokenSilently: () => Promise.resolve("test-access-token"),
-  isAuthenticated: true,
-  isLoading: false,
-  loginWithRedirect: jest.fn().mockResolvedValue(undefined),
-  logout: jest.fn().mockResolvedValue(undefined),
-  user: { email: "analyst@example.test", name: "Test Analyst" },
-});
+const neverResolves = () => new Promise(() => {});
 
 beforeEach(() => {
-  useAuth0.mockReturnValue(authenticatedState());
+  api.quote.mockImplementation(neverResolves);
+  api.watchlists.mockImplementation(neverResolves);
+  api.aiChat.mockImplementation(neverResolves);
 });
 
-test("renders brand, navigation, and independent dashboard loading states", async () => {
+function goToDashboard() {
+  fireEvent.click(screen.getAllByRole("button", { name: "Explore Dashboard" })[0]);
+}
+
+test("home renders hero and Explore Dashboard opens the public dashboard", async () => {
   render(<App />);
   expect(
     screen.getByRole("button", { name: /Market AI Tracker/i })
   ).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Dashboard" })).toBeInTheDocument();
   expect(screen.getByRole("navigation")).toBeInTheDocument();
+  expect(
+    await screen.findByRole("heading", { name: /Market intelligence, explained/i })
+  ).toBeInTheDocument();
+
+  goToDashboard();
+
   expect(screen.getByRole("combobox")).toBeInTheDocument();
   expect(
     await screen.findByText("Loading TCS.NS quote…", {}, { timeout: 5000 })
@@ -68,12 +70,12 @@ test("renders brand, navigation, and independent dashboard loading states", asyn
 });
 
 test("Markets displays a quote returned as the overview object", async () => {
-  api.watchlists.mockResolvedValueOnce({
+  api.watchlists.mockResolvedValue({
     watchlists: {
       popular: [{ symbol: "AAPL", name: "Apple Inc." }],
     },
   });
-  api.quote.mockResolvedValueOnce({
+  api.quote.mockResolvedValue({
     symbol: "AAPL",
     current_price: 123.45,
     currency: "USD",
@@ -83,8 +85,8 @@ test("Markets displays a quote returned as the overview object", async () => {
   render(<App />);
   fireEvent.click(screen.getByRole("button", { name: "Markets" }));
 
-  expect(await screen.findByText("$123.45")).toBeInTheDocument();
-  expect(screen.getByText("+1.25%")).toBeInTheDocument();
+  expect((await screen.findAllByText("$123.45")).length).toBeGreaterThan(0);
+  expect(screen.getAllByText("+1.25%").length).toBeGreaterThan(0);
   expect(api.quote).toHaveBeenCalledWith("AAPL");
 });
 
@@ -109,49 +111,54 @@ test("Portfolio uses the direct quote object for current value", async () => {
   window.localStorage.removeItem("mat_portfolio");
 });
 
-test("signed-out visitors see the branded entry and signup requests Universal Login signup", () => {
-  const loginWithRedirect = jest.fn().mockResolvedValue(undefined);
-  useAuth0.mockReturnValue({
-    ...authenticatedState(),
-    isAuthenticated: false,
-    loginWithRedirect,
-  });
-
+test("login page is a UI preview: coming-soon notice, no fake sign-in", async () => {
   render(<App />);
 
-  expect(screen.getByRole("heading", { name: "Your market workspace" })).toBeInTheDocument();
-  expect(screen.queryByRole("navigation")).not.toBeInTheDocument();
+  // Navbar "Log in" CTA (first Log in button in DOM order).
+  fireEvent.click(screen.getAllByRole("button", { name: "Log in" })[0]);
+
+  expect(await screen.findByRole("heading", { name: "Sign in" })).toBeInTheDocument();
+  expect(await screen.findByText("Authentication Coming Soon")).toBeInTheDocument();
+  expect(screen.getByLabelText(/Email/)).toBeInTheDocument();
+  expect(screen.getByLabelText(/Password/)).toBeInTheDocument();
+
+  // Create account must not pretend to register or authenticate.
   fireEvent.click(screen.getByRole("button", { name: "Create account" }));
-  expect(loginWithRedirect).toHaveBeenCalledWith({
-    authorizationParams: { screen_hint: "signup" },
-  });
-});
-
-test("login redirect failures show a safe user-facing message", async () => {
-  useAuth0.mockReturnValue({
-    ...authenticatedState(),
-    isAuthenticated: false,
-    loginWithRedirect: jest.fn().mockRejectedValue(new Error("private detail")),
-  });
-
-  render(<App />);
-  fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
-
   expect(
-    await screen.findByText("Unable to start sign-in. Please try again.")
+    await screen.findByText(/UI preview only/)
   ).toBeInTheDocument();
-  expect(screen.queryByText("private detail")).not.toBeInTheDocument();
+
+  // Sign in submit shows the same preview notice — never a success state.
+  fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+  expect(screen.getByText(/UI preview only/)).toBeInTheDocument();
+  expect(screen.queryByText(/signed in successfully/i)).not.toBeInTheDocument();
+
+  // Back to homepage returns to the public landing page.
+  fireEvent.click(screen.getByRole("button", { name: /Back to homepage/i }));
+  expect(
+    await screen.findByRole("heading", { name: /Market intelligence, explained/i })
+  ).toBeInTheDocument();
 });
 
-test("authenticated user can sign out through Auth0", () => {
-  const logout = jest.fn().mockResolvedValue(undefined);
-  useAuth0.mockReturnValue({ ...authenticatedState(), logout });
-
-  render(<App />);
-  fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
-
-  expect(logout).toHaveBeenCalledWith({
-    logoutParams: { returnTo: window.location.origin },
+test("assistant works from the public dashboard without any account", async () => {
+  api.aiChat.mockResolvedValueOnce({
+    reply: "RSI measures recent momentum.",
+    language: "en",
+    data_used: [],
+    tools_used: [],
   });
-});
+  render(<App />);
+  goToDashboard();
+  fireEvent.click(screen.getByRole("button", { name: "Open market assistant" }));
+  fireEvent.change(screen.getByRole("textbox", { name: "Message the market assistant" }), {
+    target: { value: "Explain RSI" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
 
+  expect(await screen.findByText("RSI measures recent momentum.")).toBeInTheDocument();
+  expect(api.aiChat).toHaveBeenCalledWith(expect.objectContaining({
+    message: "Explain RSI",
+    language: "auto",
+    stock: "TCS.NS",
+  }));
+});

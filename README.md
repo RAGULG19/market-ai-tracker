@@ -76,15 +76,20 @@ RSI(14), SMA 20/50/200, EMA 20/50/200, MACD(12,26,9), Bollinger(20,2), ATR(14), 
 
 ## Installation
 
-**Backend** (Python 3.10+):
-```bash
+**Backend** (Python 3.10+) — Windows note: plain `python` may resolve to
+the Microsoft Store stub ("Python was not found") and exit instantly, which
+leaves the frontend showing "Backend unreachable". Always use the project
+virtualenv explicitly:
+```powershell
 cd backend
-python -m venv .venv && source .venv/bin/activate    # Windows: .venv\Scripts\activate
-pip install -r requirements.txt
-python app.py                                        # http://localhost:10000
+..\.venv\Scripts\python.exe -m pip install -r requirements.txt   # one-time
+..\.venv\Scripts\python.exe app.py                                # http://127.0.0.1:10000
 ```
+(Equivalent: activate `..\.venv\Scripts\Activate.ps1` in that terminal, then
+`python app.py`. Activation does not carry over to new terminals.)
 
-**Frontend** (Node 18+):
+**Frontend** (Node 18+). Local dev talks to `http://127.0.0.1:10000` by
+default (see `frontend/.env.local` / `src/services/api.js`):
 ```bash
 cd frontend
 npm install
@@ -92,6 +97,15 @@ npm start          # dev server on :3000
 npm run build      # production build
 npm test           # unit tests
 ```
+
+## Authentication
+
+Market AI Tracker is currently a **public, account-free** platform. The
+`/login` route is a UI preview only ("Authentication Coming Soon") — no
+credentials are collected, stored or transmitted. All tracker data routes are
+public. Optional future authentication is intentionally left out of this
+build; the Auth0-related variables in `.env.example` are retained only as
+historical documentation.
 
 ## Environment variables
 
@@ -107,6 +121,10 @@ npm test           # unit tests
 | `backend/.env` | `AUTH0_JWKS_URL` | Auth0 public signing-key endpoint |
 | `backend/.env` | `CORS_ORIGINS` | Exact comma-separated allowed origins |
 | `backend/.env` | `CACHE_TTL_*` | Cache lifetimes (history/overview/predict) |
+| `backend/.env` | `AI_PROVIDER` | Server-side AI provider (`openai` or `openai-compatible`) |
+| `backend/.env` | `AI_PROVIDER_API_KEY` | Secret provider key; configure on Render, never in the SPA |
+| `backend/.env` | `AI_PROVIDER_MODEL` | Provider model name |
+| `backend/.env` | `AI_PROVIDER_BASE_URL` | OpenAI-compatible API base URL |
 
 The SPA client ID and Auth0 issuer/audience/JWKS URL are public configuration, not secrets. No Auth0 client secret is used. Never commit `.env` files — `.gitignore` covers them.
 
@@ -125,6 +143,7 @@ The SPA client ID and Auth0 issuer/audience/JWKS URL are public configuration, n
 | GET | `/signal/<symbol>` | Explainable signal |
 | GET | `/news/<symbol>` · `/news?q=` | Headlines + sentiment |
 | GET | `/compare?symbols=A,B` | Comparison snapshot (2–6 symbols) |
+| POST | `/ai/chat` | Authenticated conversational assistant using application market data |
 | GET | `/predict?ticker=` | **Legacy** endpoint (kept for compatibility) |
 
 Errors are JSON: `{ "error": "human-readable message" }` with proper HTTP status (400/404/502).
@@ -134,6 +153,7 @@ Errors are JSON: `{ "error": "human-readable message" }` with proper HTTP status
 
 - **Frontend → Vercel**: build command `npm run build`, output `build`; set `REACT_APP_API_URL`, `REACT_APP_AUTH0_DOMAIN`, `REACT_APP_AUTH0_CLIENT_ID`, and `REACT_APP_AUTH0_AUDIENCE` in the Vercel environment settings.
 - **Backend → Render**: start command `gunicorn app:app` (root directory `backend/`); set `AUTH0_ISSUER`, `AUTH0_AUDIENCE`, `AUTH0_JWKS_URL`, and `CORS_ORIGINS` to the exact production Vercel origin plus required localhost origins.
+- Configure `AI_PROVIDER_API_KEY` and optionally `AI_PROVIDER_MODEL`/`AI_PROVIDER_BASE_URL` in Render to enable chat. The assistant endpoint returns a friendly unavailable response when no provider key is configured.
 - Configure values in the dashboards; keep `.env` files out of git.
 
 ## Limitations

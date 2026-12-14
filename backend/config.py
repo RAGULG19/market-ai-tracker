@@ -26,18 +26,14 @@ if "*" in {origin.strip() for origin in _cors_origins.split(",")}:
     _cors_origins = DEFAULT_CORS_ORIGINS
 CORS_ORIGINS = _cors_origins
 
-AUTH0_ISSUER = os.environ.get(
-    "AUTH0_ISSUER", "https://ragulg.us.auth0.com/"
-).strip()
-if AUTH0_ISSUER and not AUTH0_ISSUER.endswith("/"):
-    AUTH0_ISSUER += "/"
-AUTH0_AUDIENCE = os.environ.get(
-    "AUTH0_AUDIENCE", "https://market-ai-tracker-api"
-).strip()
-AUTH0_JWKS_URL = os.environ.get(
-    "AUTH0_JWKS_URL",
-    "%s.well-known/jwks.json" % AUTH0_ISSUER,
-).strip()
+# Optional server-side conversational AI provider. Compatible with the
+# OpenAI chat-completions API; credentials are never exposed to the SPA.
+AI_PROVIDER = os.environ.get("AI_PROVIDER", "openai").strip().lower()
+AI_PROVIDER_API_KEY = os.environ.get("AI_PROVIDER_API_KEY", "")
+AI_PROVIDER_MODEL = os.environ.get("AI_PROVIDER_MODEL", "gpt-4o-mini")
+AI_PROVIDER_BASE_URL = os.environ.get(
+    "AI_PROVIDER_BASE_URL", "https://api.openai.com/v1"
+).rstrip("/")
 
 # Cache lifetimes in seconds (keeps Render/yfinance call volume low).
 CACHE_TTL_HISTORY = int(os.environ.get("CACHE_TTL_HISTORY", "300"))

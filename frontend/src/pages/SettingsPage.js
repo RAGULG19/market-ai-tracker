@@ -73,7 +73,7 @@ export default function SettingsPage() {
               type="url"
               value={url}
               onChange={(e) => setUrl(e.target.value)}
-              placeholder="http://localhost:10000"
+              placeholder="http://127.0.0.1:10000"
             />
           </label>
           <div className="form-actions">

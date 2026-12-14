@@ -4,10 +4,12 @@ import axios from "axios";
  * Single API service layer. All Axios calls go through here so components
  * never hardcode URLs. Base URL resolution order:
  *   1. localStorage override (Settings page — handy for local backend dev)
- *   2. REACT_APP_API_URL env variable (Vercel deployment config)
- *   3. current production URL (fallback keeps the app working as before)
+ *   2. REACT_APP_API_URL env variable (.env.local locally, Vercel in prod)
+ *   3. Development default http://127.0.0.1:10000 (npm start without env)
+ *   4. Production URL fallback (production builds only)
  */
 const PRODUCTION_URL = "https://market-ai-tracker.onrender.com";
+const LOCAL_DEV_URL = "http://127.0.0.1:10000";
 const configuredApiUrl = process.env.REACT_APP_API_URL;
 const TRUSTED_API_ORIGIN = (() => {
   if (!configuredApiUrl) return null;
@@ -21,22 +23,30 @@ const TRUSTED_API_ORIGIN = (() => {
 function resolveBaseUrl() {
   try {
     const override = window.localStorage.getItem("mat_api_url");
-    if (override && override.trim()) return override.trim().replace(/\/+$/, "");
+    if (override && override.trim()) {
+      const cleaned = override.trim().replace(/\/+$/, "");
+      try {
+        // Ignore a malformed saved override instead of aiming every
+        // request at a broken URL.
+        new URL(cleaned);
+        return cleaned;
+      } catch (_error) {
+        /* fall through to env/default */
+      }
+    }
   } catch (e) {
     /* localStorage unavailable */
   }
   const env = process.env.REACT_APP_API_URL;
-  return (env || PRODUCTION_URL).replace(/\/+$/, "");
+  if (env) return env.replace(/\/+$/, "");
+  // Plain `npm start` (no env anywhere) must talk to the LOCAL backend,
+  // never silently to production. Production builds keep the prod fallback.
+  return process.env.NODE_ENV === "development" ? LOCAL_DEV_URL : PRODUCTION_URL;
 }
 
 export const API_BASE = resolveBaseUrl();
 
 const client = axios.create({ baseURL: API_BASE, timeout: 45000 });
-let accessTokenProvider = null;
-
-export function setAccessTokenProvider(provider) {
-  accessTokenProvider = provider;
-}
 
 export class ApiError extends Error {
   constructor(message, status) {
@@ -46,46 +56,6 @@ export class ApiError extends Error {
   }
 }
 
-const isTrustedProtectedRequest = (config, trustedOrigin = TRUSTED_API_ORIGIN) => {
-  try {
-    if (!trustedOrigin) return false;
-    const url = new URL(config.url || "", config.baseURL || API_BASE);
-    return (
-      url.origin === trustedOrigin &&
-      url.pathname !== "/health"
-    );
-  } catch (_error) {
-    return false;
-  }
-};
-
-export async function attachBearerToken(
-  config,
-  tokenProvider = accessTokenProvider,
-  trustedOrigin = TRUSTED_API_ORIGIN
-) {
-  if (!tokenProvider || !isTrustedProtectedRequest(config, trustedOrigin)) {
-    return config;
-  }
-  try {
-    const token = await tokenProvider();
-    if (token) {
-      config.headers = config.headers || {};
-      config.headers.Authorization = `Bearer ${token}`;
-    }
-    return config;
-  } catch (_error) {
-    if (typeof window !== "undefined") {
-      window.dispatchEvent(new Event("market-ai-unauthorized"));
-    }
-    return Promise.reject(
-      new ApiError("Unable to obtain a valid sign-in token. Please sign in again.", 401)
-    );
-  }
-}
-
-client.interceptors.request.use(attachBearerToken);
-
 client.interceptors.response.use(
   (response) => response,
   (error) => {
@@ -94,28 +64,26 @@ client.interceptors.response.use(
     if (error.response) {
       status = error.response.status;
       message = status === 401
-        ? "Your session could not be verified. Please sign in again."
+        ? "Access to the data provider was refused. Please try again."
         : error.response.data && error.response.data.error
         ? error.response.data.error
         :
           status === 404
-          ? "Symbol not found or not supported by the data provider."
+          ? "The requested data was not found on the server."
           : status === 429
           ? "Rate limited by the data provider. Please wait a moment and retry."
           : `Server error (${status}). Please try again.`;
-      if (status === 401 && isTrustedProtectedRequest(error.config)) {
-        window.dispatchEvent(new Event("market-ai-unauthorized"));
-      }
     } else if (error.code === "ECONNABORTED") {
-      message = "The request timed out. Please try again.";
+      message = `The request to ${API_BASE} timed out. Please try again.`;
     } else {
-      message = "Backend unreachable. Check your connection or API URL in Settings.";
+      message = `Backend unreachable at ${API_BASE}. Check your connection or API URL in Settings.`;
     }
     return Promise.reject(new ApiError(message, status));
   }
 );
 
 const get = (url, params) => client.get(url, { params }).then((r) => r.data);
+const post = (url, body) => client.post(url, body).then((r) => r.data);
 
 /* Small TTL cache so re-visiting a page does not re-hit the backend. */
 const cache = new Map();
@@ -139,6 +107,7 @@ const cachedGet = (key, ttlMs, url, params) =>
 
 export const api = {
   health: () => get("/health"),
+  aiChat: (payload) => post("/ai/chat", payload),
   quote: (symbol) =>
     cachedGet(`quote:${symbol}`, 30000, `/quote/${encodeURIComponent(symbol)}`),
   quoteSummary: (symbol) =>

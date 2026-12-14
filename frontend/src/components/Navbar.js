@@ -1,6 +1,7 @@
 /** Primary navigation + brand header. Responsive: collapses on mobile. */
-export default function Navbar({ route, onNavigate, children, userLabel, onLogout }) {
+export default function Navbar({ route, onNavigate, children }) {
   const links = [
+    { id: "home", label: "Home" },
     { id: "dashboard", label: "Dashboard" },
     { id: "markets", label: "Markets" },
     { id: "compare", label: "Compare" },
@@ -16,7 +17,7 @@ export default function Navbar({ route, onNavigate, children, userLabel, onLogou
         <button
           type="button"
           className="brand"
-          onClick={() => onNavigate("dashboard")}
+          onClick={() => onNavigate("home")}
           aria-label="Market AI Tracker home"
         >
           <span className="brand-mark" aria-hidden="true">
@@ -42,10 +43,15 @@ export default function Navbar({ route, onNavigate, children, userLabel, onLogou
         </nav>
 
         <div className="navbar-search">{children}</div>
+
         <div className="account-controls">
-          <span className="account-label" title={userLabel}>{userLabel}</span>
-          <button type="button" className="btn btn-ghost btn-small" onClick={onLogout}>
-            Sign out
+          <button
+            type="button"
+            className="btn btn-ghost btn-small"
+            onClick={() => onNavigate("login")}
+            aria-current={route === "login" ? "page" : undefined}
+          >
+            Log in
           </button>
         </div>
       </div>

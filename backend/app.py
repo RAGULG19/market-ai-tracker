@@ -15,33 +15,30 @@ REST-style routes:
   GET /compare?symbols=A,B  multi-symbol comparison snapshot
   GET /predict?ticker=X     LEGACY endpoint kept for the deployed frontend
 """
-from functools import lru_cache, wraps
+import math
+import re
 
-import jwt
 from flask import Flask, jsonify, request
-from flask import g
 from flask_cors import CORS
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from config import (
     CACHE_TTL_HISTORY,
     CACHE_TTL_PREDICT,
-    AUTH0_AUDIENCE,
-    AUTH0_ISSUER,
-    AUTH0_JWKS_URL,
     CORS_ORIGINS,
     DEFAULT_FORECAST_DAYS,
     resolve_symbol,
 )
 from services import indicators, market_data, ml, news, search, signals
+from services.ai_assistant import ProviderUnavailable
 from services.helpers import ApiError
 
 app = Flask(__name__)
 CORS(
     app,
     origins=[o.strip() for o in CORS_ORIGINS.split(",") if o.strip()],
-    allow_headers=["Content-Type", "Authorization"],
-    methods=["GET", "OPTIONS"],
+    allow_headers=["Content-Type"],
+    methods=["GET", "POST", "OPTIONS"],
     supports_credentials=False,
 )
 
@@ -99,48 +96,6 @@ def _range():
     return key
 
 
-@lru_cache(maxsize=4)
-def _get_jwks_client(jwks_url):
-    return jwt.PyJWKClient(jwks_url)
-
-
-def require_auth(view):
-    """Verify Auth0 access tokens before entering tracker data routes."""
-    @wraps(view)
-    def wrapped(*args, **kwargs):
-        authorization = request.headers.get("Authorization", "")
-        scheme, separator, token = authorization.partition(" ")
-        if not separator or scheme.lower() != "bearer" or not token.strip():
-            return jsonify({"error": "Authentication required."}), 401
-
-        if not AUTH0_ISSUER or not AUTH0_AUDIENCE or not AUTH0_JWKS_URL:
-            return jsonify({"error": "Authentication is not configured."}), 503
-
-        try:
-            signing_key = _get_jwks_client(
-                AUTH0_JWKS_URL
-            ).get_signing_key_from_jwt(token.strip())
-            claims = jwt.decode(
-                token.strip(),
-                signing_key.key,
-                algorithms=["RS256"],
-                issuer=AUTH0_ISSUER,
-                audience=AUTH0_AUDIENCE,
-                options={"require": ["exp", "iss", "aud", "sub"]},
-            )
-            if not isinstance(claims.get("sub"), str) or not claims["sub"].strip():
-                raise jwt.InvalidTokenError("Invalid subject")
-        except jwt.PyJWKClientConnectionError:
-            return jsonify({"error": "Authentication service unavailable."}), 503
-        except (jwt.PyJWTError, jwt.PyJWKClientError, ValueError, TypeError):
-            return jsonify({"error": "Invalid or expired access token."}), 401
-
-        g.auth_user_id = claims["sub"]
-        return view(*args, **kwargs)
-
-    return wrapped
-
-
 def get_forecast(symbol, horizon):
     """Cached ML forecast (models are retrained only every cache TTL)."""
     key = ("predict", symbol, horizon)
@@ -177,14 +132,70 @@ def health():
     return jsonify({"status": "ok", "service": "market-ai-tracker"})
 
 
+@app.route("/ai/chat", methods=["POST"])
+
+def ai_chat():
+    """Assistant endpoint; browser-local holdings are caller-scoped."""
+    from services.ai_assistant import chat
+
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        raise ApiError("A JSON request body is required.", 400)
+    portfolio = payload.get("portfolio")
+    safe_portfolio = []
+    if isinstance(portfolio, list):
+        for item in portfolio[:30]:
+            if not isinstance(item, dict):
+                continue
+            raw_symbol = item.get("symbol", "")
+            if not isinstance(raw_symbol, str) or not re.fullmatch(
+                r"[A-Za-z0-9^][A-Za-z0-9.^=_-]{0,14}", raw_symbol.strip()
+            ):
+                continue
+            symbol = _clean_symbol(raw_symbol)
+            try:
+                quantity = float(item.get("quantity"))
+                buy_price = float(item.get("buyPrice"))
+            except (TypeError, ValueError):
+                continue
+            if (
+                re.fullmatch(r"[A-Z0-9^][A-Z0-9.^=_-]{0,14}", symbol)
+                and math.isfinite(quantity)
+                and math.isfinite(buy_price)
+                and quantity > 0
+                and buy_price > 0
+            ):
+                safe_portfolio.append({
+                    "symbol": symbol,
+                    "quantity": quantity,
+                    "buy_price": buy_price,
+                })
+    try:
+        requested_stock = payload.get("stock")
+        if not isinstance(requested_stock, str) or not re.fullmatch(
+            r"[A-Za-z0-9^][A-Za-z0-9.^=_-]{0,14}", requested_stock.strip()
+        ):
+            requested_stock = None
+        result = chat(
+            payload.get("message"),
+            language=payload.get("language", "auto"),
+            stock=requested_stock,
+            conversation=payload.get("conversation"),
+            portfolio=safe_portfolio,
+        )
+    except ProviderUnavailable:
+        return jsonify({"error": "Sorry, I couldn't process that right now. Please try again."}), 503
+    return jsonify(result)
+
+
 @app.route("/watchlists")
-@require_auth
+
 def watchlists():
     return jsonify({"watchlists": search.get_watchlists()})
 
 
 @app.route("/search")
-@require_auth
+
 def search_route():
     q = request.args.get("q", "")
     if not q.strip():
@@ -197,14 +208,14 @@ def search_route():
 
 
 @app.route("/quote/<symbol>")
-@require_auth
+
 def quote(symbol):
     sym = _clean_symbol(symbol)
     return jsonify(market_data.get_overview(sym))
 
 
 @app.route("/quote-summary/<symbol>")
-@require_auth
+
 def quote_summary(symbol):
     sym = _clean_symbol(symbol)
     overview = market_data.get_overview(sym)
@@ -213,7 +224,7 @@ def quote_summary(symbol):
 
 
 @app.route("/stock/<symbol>")
-@require_auth
+
 def stock(symbol):
     sym = _clean_symbol(symbol)
     overview = market_data.get_overview(sym)
@@ -230,14 +241,14 @@ def stock(symbol):
 
 
 @app.route("/history/<symbol>")
-@require_auth
+
 def history(symbol):
     sym = _clean_symbol(symbol)
     return jsonify(market_data.get_history(sym, _range()))
 
 
 @app.route("/indicators/<symbol>")
-@require_auth
+
 def indicators_route(symbol):
     sym = _clean_symbol(symbol)
     range_key = _range()
@@ -258,14 +269,14 @@ def indicators_route(symbol):
 
 
 @app.route("/predict/<symbol>")
-@require_auth
+
 def predict_symbol(symbol):
     sym = _clean_symbol(symbol)
     return jsonify(get_forecast(sym, _horizon()))
 
 
 @app.route("/signal/<symbol>")
-@require_auth
+
 def signal_route(symbol):
     sym = _clean_symbol(symbol)
     overview = market_data.get_overview(sym)
@@ -275,7 +286,7 @@ def signal_route(symbol):
 
 
 @app.route("/news/<symbol>")
-@require_auth
+
 def news_symbol(symbol):
     sym = _clean_symbol(symbol)
     limit = _news_limit()
@@ -283,7 +294,7 @@ def news_symbol(symbol):
 
 
 @app.route("/news")
-@require_auth
+
 def news_market():
     limit = _news_limit()
     return jsonify(
@@ -301,7 +312,7 @@ def _news_limit():
 
 
 @app.route("/compare")
-@require_auth
+
 def compare():
     raw = request.args.get("symbols", "")
     symbols = [_clean_symbol(s) for s in raw.split(",") if s.strip()]
@@ -350,7 +361,7 @@ def compare():
 
 # ------------------------------------------- LEGACY /predict?ticker= -------
 @app.route("/predict", methods=["GET"])
-@require_auth
+
 def predict_legacy():
     """Original endpoint shape — kept so the deployed frontend keeps working.
 
@@ -434,5 +445,30 @@ def predict_legacy():
 
 if __name__ == "__main__":
     import os
+    import socket
+
     port = int(os.environ.get("PORT", 10000))
+    # Fail fast with a clear message when another backend instance already
+    # serves this port, instead of a raw traceback from deep inside
+    # Werkzeug. (A connect-probe is used rather than a test bind: on
+    # Windows a bind probe can succeed despite SO_REUSEADDR listeners.)
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=0.5):
+            port_in_use = True
+    except OSError:
+        port_in_use = False
+    if port_in_use:
+        print(
+            f"ERROR: Port {port} is already in use - a Market AI Tracker "
+            "backend is already running. Stop the other instance first, "
+            "or set PORT to a free port. Local dev needs exactly ONE "
+            f"backend on http://127.0.0.1:{port}.",
+            flush=True,
+        )
+        raise SystemExit(2)
+    print(
+        f"Market AI Tracker backend listening on http://127.0.0.1:{port} "
+        f"(health check: http://127.0.0.1:{port}/health)",
+        flush=True,
+    )
     app.run(host="0.0.0.0", port=port, debug=False)
