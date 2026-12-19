@@ -10,15 +10,6 @@ import axios from "axios";
  */
 const PRODUCTION_URL = "https://market-ai-tracker.onrender.com";
 const LOCAL_DEV_URL = "http://127.0.0.1:10000";
-const configuredApiUrl = process.env.REACT_APP_API_URL;
-const TRUSTED_API_ORIGIN = (() => {
-  if (!configuredApiUrl) return null;
-  try {
-    return new URL(configuredApiUrl.trim()).origin;
-  } catch (_error) {
-    return null;
-  }
-})();
 
 function resolveBaseUrl() {
   try {
